@@ -4,7 +4,6 @@ A photo-quality checker built on **pure statistics** - no AI, no training data.
 It converts an image to grayscale, reads its histogram, and scores the shot 0-10
 with plain-language advice. Every lost point is printed, so you can verify it by hand.
 
-![pipeline](docs/histocam_diagram.png)
 
 ## How it works
 | Metric | Formula | Meaning |

@@ -1,121 +1,94 @@
-"""
-HistoCam Pi - analyze.py
-Reads a photo's histogram and judges its quality (brightness, contrast, clipping),
-then gives plain-language photography advice.
-
-Author: Aula
-Project: HistoCam Pi 
-"""
-
+"""HistoCam Pi - histogram-based photo quality engine (no AI, just statistics)."""
+import os, sys, glob
 from PIL import Image
 import numpy as np
+import matplotlib
 import matplotlib.pyplot as plt
 
+PASS_SCORE = 7          # Smart Mode threshold
+DARK_T, BRIGHT_T = 10, 245
 
-# ------------------------- Image analysis -------------------------
-
+# ---------------------------------------------------------------- analysis
 def analyze_image(path):
-    """Load an image and compute its histogram statistics.
-
-    Returns the grayscale pixel array plus four quality metrics:
-      mean        -> average brightness  (0 = black, 255 = white)
-      std         -> contrast (how spread out the pixel values are)
-      dark_clip   -> % of pixels stuck in deep shadow (<= 10)
-      bright_clip -> % of pixels blown out to near-white (>= 245)
-    """
     img = Image.open(path).convert("L")
-    img.thumbnail((800, 800))              # downscale: same stats, much faster on a Pi
+    img.thumbnail((800, 800))
     data = np.asarray(img, dtype=np.uint8)
+    return data, dict(
+        mean=float(data.mean()),
+        std=float(data.std()),
+        dark=float((data <= DARK_T).mean() * 100),
+        bright=float((data >= BRIGHT_T).mean() * 100),
+    )
 
-    mean, std = data.mean(), data.std()
-    dark_clip = (data <= 10).mean() * 100     # % of crushed-shadow pixels
-    bright_clip = (data >= 245).mean() * 100  # % of blown-highlight pixels
-    return data, mean, std, dark_clip, bright_clip
+# ---------------------------------------------------------------- scoring
+def evaluate(m):
+    """Returns score, list of (penalty, problem, advice). Every point is traceable."""
+    items = []
+    if m["mean"] < 70:
+        items.append((3, "Image is too dark", "Add light, open the aperture or raise ISO"))
+    elif m["mean"] > 185:
+        items.append((3, "Image is too bright", "Reduce light or exposure time"))
+    elif m["mean"] < 90 or m["mean"] > 170:
+        items.append((1, "Brightness slightly off", "Nudge exposure compensation by 1/3 stop"))
 
+    if m["std"] < 35 and 70 <= m["mean"] <= 185:
+        items.append((3, "Low contrast (flat image)", "Use side lighting or avoid backlight"))
 
-# ------------------------- Diagnosis engine -------------------------
+    if m["bright"] > 5:
+        items.append((min(m["bright"] / 3, 3), f"Blown highlights ({m['bright']:.1f}%)",
+                      "Lower exposure compensation by -1"))
+    if m["dark"] > 5:
+        items.append((min(m["dark"] / 3, 3), f"Crushed shadows ({m['dark']:.1f}%)",
+                      "Add fill light or enable HDR"))
 
-def diagnose(mean, std, dark_clip, bright_clip):
-    """Translate the raw metrics into a list of problems and matching advice."""
-    problems, advice = [], []
+    score = 10 - sum(p for p, _, _ in items)
+    # minor clipping below 5% still costs a little
+    score -= min(m["dark"], 5) / 10 + min(m["bright"], 5) / 10
+    return max(int(score + 0.5), 0), items
 
-    # Brightness: where does the histogram hump sit?
-    if mean < 70:
-        problems.append("Image is too dark")
-        advice.append("Add more light or increase exposure time")
-    elif mean > 185:
-        problems.append("Image is too bright")
-        advice.append("Reduce light or exposure time")
+# ---------------------------------------------------------------- report
+def report(path, save_dir=None, show=False):
+    data, m = analyze_image(path)
+    score, items = evaluate(m)
+    ok = score >= PASS_SCORE
+    name = os.path.basename(path)
 
-    # Contrast: how WIDE is the hump?
-    # Only warn when brightness is mid-range - a snowy scene or a clear
-    # night sky is legitimately low-contrast.
-    if std < 35 and 70 <= mean <= 185:
-        problems.append("Low contrast (flat image)")
-        advice.append("Use side lighting or change the background")
+    print(f"\n{'='*52}\n{name}\n{'='*52}")
+    print(f"Score {score}/10  ->  {'PASS (Smart Mode saves it)' if ok else 'RETAKE (Smart Mode discards it)'}")
+    print(f"Brightness(mean)={m['mean']:.1f}  Contrast(std)={m['std']:.1f}  "
+          f"Dark clip={m['dark']:.1f}%  Bright clip={m['bright']:.1f}%")
+    for p, prob, adv in items:
+        print(f"  -{p:.1f}  {prob}  ->  {adv}")
 
-    # Clipping: what touches the edges of the histogram?
-    if bright_clip > 5:
-        problems.append(f"Blown highlights ({bright_clip:.1f}% of pixels)")
-        advice.append("Lower exposure compensation by -1 step")
-    if dark_clip > 5:
-        problems.append(f"Crushed shadows ({dark_clip:.1f}% of pixels)")
-        advice.append("Add fill light, or enable HDR if the camera supports it")
+    fig, (a1, a2) = plt.subplots(1, 2, figsize=(11, 4.2), gridspec_kw={"width_ratios": [1, 1.25]})
+    a1.imshow(data, cmap="gray", vmin=0, vmax=255); a1.axis("off")
+    a1.set_title(name, fontsize=10)
 
-    return problems, advice
-
-
-def quality_score(mean, std, dark_clip, bright_clip):
-    """Convert metrics into a single 0-10 score.
-
-    Smart Mode uses this to auto-capture only when score >= 7.
-    The same contrast condition as diagnose() is reused here,
-    so the score never contradicts the diagnosis.
-    """
-    score = 10.0
-    if mean < 70 or mean > 185:   score -= 3
-    elif mean < 90 or mean > 170: score -= 1
-    if std < 35 and 70 <= mean <= 185: score -= 2.5
-    score -= min(max(dark_clip, bright_clip) / 4, 3)  # clip penalty, capped at 3
-    return max(round(score), 0)
-
-
-# ------------------------- Display & report -------------------------
-
-def show_result(path):
-    """Analyze a photo, draw it next to its histogram, and print the verdict."""
-    data, mean, std, dark, bright = analyze_image(path)
-    problems, advice = diagnose(mean, std, dark, bright)
-
-    # Photo + histogram side by side
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10, 4))
-    ax1.imshow(data, cmap="gray")
-    ax1.set_title("Grayscale image")
-    ax1.axis("off")
-    ax2.hist(data.ravel(), bins=256, range=(0, 255), color="gray")
-    ax2.set_title(f"Histogram   mean={mean:.0f}  std={std:.0f}")
-    ax2.set_xlabel("Pixel value (0 = black, 255 = white)")
-    ax2.set_ylabel("Pixel count")
-    plt.tight_layout()
-    plt.show()
-
-    # Report
-    print(f"Quality score: {quality_score(mean, std, dark, bright)}/10")
-
-    # Honest verification: recompute the mean by hand and compare with numpy.
-    # This project promises every decision can be checked with a calculator.
-    manual = data.sum() / data.size
-    print(f"Manual check: sum/count = {manual:.1f}  (numpy mean = {mean:.1f})")
-
-    if problems:
-        print("Retake recommended:")
-        for p in problems:
-            print("  -", p)
-        for a in advice:
-            print("  Tip:", a)
-    else:
-        print("Good image - no retake needed.")
-
+    a2.hist(data.ravel(), bins=64, range=(0, 255), color="#455A64")
+    a2.axvspan(0, DARK_T, color="#1565C0", alpha=.25, label=f"shadow clip ({m['dark']:.1f}%)")
+    a2.axvspan(BRIGHT_T, 255, color="#C62828", alpha=.25, label=f"highlight clip ({m['bright']:.1f}%)")
+    a2.axvline(m["mean"], color="#EF6C00", lw=2, ls="--", label=f"mean {m['mean']:.0f}")
+    a2.set_xlim(0, 255); a2.set_xlabel("Pixel value (0 black -> 255 white)"); a2.set_ylabel("Pixels")
+    a2.legend(fontsize=8, loc="upper center")
+    color = "#2E7D32" if ok else "#C62828"
+    a2.set_title(f"Score {score}/10 - {'GOOD' if ok else 'RETAKE'}   (std {m['std']:.0f})",
+                 color=color, fontweight="bold")
+    fig.tight_layout()
+    if save_dir:
+        os.makedirs(save_dir, exist_ok=True)
+        fig.savefig(os.path.join(save_dir, f"result_{os.path.splitext(name)[0]}.png"), dpi=130)
+    if show: plt.show()
+    plt.close(fig)
+    return score
 
 if __name__ == "__main__":
-    show_result("photo.jpg")
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    show = "--nogui" not in sys.argv      # windows are shown by default
+    if not show:
+        matplotlib.use("Agg")
+    files = args or sorted(glob.glob("img*.jpg"))
+    for f in files:
+        if os.path.exists(f):
+            report(f, save_dir="results", show=show)
+        else:
+            print("Not found:", f)

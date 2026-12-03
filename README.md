@@ -28,10 +28,7 @@ All thresholds are in the `CONFIG` dictionary at the top of `analyze.py`.
 
 ## Run
 ```bash
-pip install -r requirements.txt     # on Raspberry Pi OS: sudo apt install python3-numpy python3-matplotlib python3-pil
 python3 analyze.py                  # analyze ./samples (shows windows, saves PNGs in ./results)
-python3 analyze.py --nogui          # no windows
-python3 smart_mode_demo.py          # simulate Smart Mode on image files
 python3 smart_capture.py            # live camera loop (Raspberry Pi only, experimental)
 ```
 

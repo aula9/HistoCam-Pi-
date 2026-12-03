@@ -19,11 +19,10 @@ All thresholds are in the `CONFIG` dictionary at the top of `analyze.py`.
 | Feature | Status |
 |---|---|
 | Image analysis, histogram, 0-10 score, advice | Working and tested on sample images |
-| Smart Mode (save only score >= 7) | Simulated on image files (`smart_mode_demo.py`) |
 | Live loop (`smart_capture.py`) | Experimental - logic verified with a simulated camera, NOT yet tested on real hardware |
 | Web dashboard | Planned |
 
-> The sample images in `samples/` are AI-generated, not captured by a Pi camera.
+> The sample images in are AI-generated, not captured by a Pi camera.
 
 ## Run
 ```bash
